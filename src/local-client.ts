@@ -4,11 +4,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { makeLocalFetch } from "./local-fetch.ts";
 
-const CURRENT_SERVER = "http://127.0.0.1:4108";
+const DEFAULT_CURRENT_SERVER_PORT = 4108;
+
+function isCurrentServerPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65_535;
+}
 
 type ClientOptions = {
   file?: string;
   useCurrentServer?: boolean;
+  currentServerPort?: unknown;
   transport?: typeof fetch;
   env?: Readonly<Record<string, string | undefined>>;
 };
@@ -43,8 +48,16 @@ export async function discoverLocalService(version: string, file?: string): Prom
 
 export async function createLocalClient(version: string, pid: number, signal: AbortSignal, options: ClientOptions = {}) {
   const env = options.env ?? process.env;
+  const currentServerPort = options.currentServerPort;
+  if (currentServerPort !== undefined && !isCurrentServerPort(currentServerPort)) {
+    throw new Error("currentServerPort must be an integer between 1 and 65535.");
+  }
+  if (currentServerPort !== undefined && options.useCurrentServer !== true) {
+    throw new Error("currentServerPort requires useCurrentServer: true.");
+  }
+  const currentServer = `http://127.0.0.1:${currentServerPort ?? DEFAULT_CURRENT_SERVER_PORT}`;
   const endpoint: Endpoint = options.useCurrentServer
-    ? { url: CURRENT_SERVER, auth: { type: "basic", username: env.OPENCODE_SERVER_USERNAME ?? "", password: env.OPENCODE_SERVER_PASSWORD ?? "" } }
+    ? { url: currentServer, auth: { type: "basic", username: env.OPENCODE_SERVER_USERNAME ?? "", password: env.OPENCODE_SERVER_PASSWORD ?? "" } }
     : await discoverLocalService(version, options.file);
   if (!endpoint.auth || !endpoint.auth.password || !endpoint.auth.username || endpoint.auth.username.includes(":")) {
     throw new Error("OpenCode service authentication is required.");
@@ -55,7 +68,7 @@ export async function createLocalClient(version: string, pid: number, signal: Ab
   const client = OpenCode.make({
     baseUrl: endpoint.url,
     headers: Service.headers(endpoint),
-    fetch: makeLocalFetch(options.transport ?? fetch, options.useCurrentServer ? CURRENT_SERVER : undefined),
+    fetch: makeLocalFetch(options.transport ?? fetch, options.useCurrentServer ? currentServer : undefined),
   });
   const server = await client.server.info({ signal });
   if (server.pid !== pid || server.version !== version) {
