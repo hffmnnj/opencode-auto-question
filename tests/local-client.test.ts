@@ -50,6 +50,40 @@ describe("explicit current server", () => {
     ]);
   });
 
+  test("uses a configured port override while keeping the loopback host and auth checks", async () => {
+    requests.length = 0;
+    const configuredTarget = "http://127.0.0.1:4107";
+    const configuredTransport = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      expect(url.origin).toBe(configuredTarget);
+      url.port = String(server.port);
+      return fetch(new Request(url, request));
+    }, { preconnect: fetch.preconnect });
+    const client = await createLocalClient(version, process.pid, AbortSignal.timeout(5_000), {
+      ...options,
+      currentServerPort: 4107,
+      transport: configuredTransport,
+    });
+    expect(requests).toEqual([{ path: "/api/info", authorization }]);
+    expect((await client.server.info()).pid).toBe(process.pid);
+  });
+
+  test("rejects invalid port overrides and overrides without explicit current-server opt-in", async () => {
+    requests.length = 0;
+    for (const port of [-1, 0, 65_536, 4107.5, "4107", null]) {
+      await expect(createLocalClient(version, process.pid, AbortSignal.timeout(5_000), {
+        ...options,
+        currentServerPort: port,
+      })).rejects.toThrow("currentServerPort must be an integer between 1 and 65535.");
+    }
+    await expect(createLocalClient(version, process.pid, AbortSignal.timeout(5_000), {
+      file,
+      currentServerPort: 4107,
+    })).rejects.toThrow("currentServerPort requires useCurrentServer: true.");
+    expect(requests).toEqual([]);
+  });
+
   test("refuses absent credentials and colon-containing usernames before any request", async () => {
     requests.length = 0;
     for (const credentials of [
@@ -104,8 +138,8 @@ describe("explicit current server", () => {
     const safe = makeLocalFetch(capture, target);
     await safe(`${target}/api/info`, { redirect: "follow" });
     for (const url of [
-      "http://127.0.0.1:4109/api/info", "http://localhost:4108/api/info", "http://127.0.0.2:4108/api/info",
-      "http://127.1:4108/api/info", "http://127.0.0.1:04108/api/info",
+      "http://127.0.0.1:4107/api/info", "http://127.0.0.1:4109/api/info", "http://localhost:4108/api/info",
+      "http://127.0.0.2:4108/api/info", "http://127.1:4108/api/info", "http://127.0.0.1:04108/api/info",
       "https://127.0.0.1:4108/api/info", "http://user:pass@127.0.0.1:4108/api/info",
       "http://example.com:4108/api/info", "http://127.0.0.1:4108.example.com/api/info",
     ]) expect(() => safe(url)).toThrow();
@@ -123,7 +157,7 @@ describe("explicit current server", () => {
         return Response.json({ pid: process.pid, version: "2.2.1" });
       }, { preconnect: originalFetch.preconnect });
       const ctx = {
-        app: { version: "2.2.1" }, options: { useCurrentServer: true }, location: { directory: "/test" },
+        app: { version: "2.2.1" }, options: { useCurrentServer: true, currentServerPort: 4107 }, location: { directory: "/test" },
         storage: { scan: async () => ({ entries: [] }) },
         event: { subscribe: async function* () {} },
         session: { get: async () => undefined, hook: async () => {} },
@@ -134,7 +168,10 @@ describe("explicit current server", () => {
       let invalidRejected = false;
       try { await plugin.setup({ ...ctx, options: { useCurrentServer: "http://other.example" } }); }
       catch (error) { invalidRejected = error.message === "useCurrentServer must be a boolean."; }
-      console.log(JSON.stringify({ seen, invalidRejected }));
+      let invalidPortRejected = false;
+      try { await plugin.setup({ ...ctx, options: { useCurrentServer: true, currentServerPort: 65_536 } }); }
+      catch (error) { invalidPortRejected = error.message === "currentServerPort must be an integer between 1 and 65535."; }
+      console.log(JSON.stringify({ seen, invalidRejected, invalidPortRejected }));
     `;
     const child = Bun.spawn([process.execPath, "--eval", script], {
       env: { OPENCODE_SERVER_USERNAME: "opencode", OPENCODE_SERVER_PASSWORD: password },
@@ -143,8 +180,9 @@ describe("explicit current server", () => {
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
     expect(JSON.parse(stdout)).toEqual({
-      seen: [{ url: `${target}/api/info`, authorization, redirect: "error" }],
+      seen: [{ url: "http://127.0.0.1:4107/api/info", authorization, redirect: "error" }],
       invalidRejected: true,
+      invalidPortRejected: true,
     });
   });
 });

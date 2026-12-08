@@ -98,20 +98,22 @@ OpenCode watches configuration, so the plugin reloads without restarting
 services.
 
 Registered managed-service discovery is the default. For a local OpenCode V2
-host at exactly `http://127.0.0.1:4108` without a service registration, opt in
-explicitly with the object form of the plugin entry:
+host without a service registration, opt in explicitly with the object form of
+the plugin entry:
 
 ```json
 {
   "package": "hffmnnj.auto-question",
-  "options": { "useCurrentServer": true }
+  "options": { "useCurrentServer": true, "currentServerPort": 4107 }
 }
 ```
 
 The host process must have both `OPENCODE_SERVER_USERNAME` and
 `OPENCODE_SERVER_PASSWORD` set. Do not put credentials in plugin configuration.
-No other URL or port is configurable by this option; set `useCurrentServer` to
-`false` or omit it to use registered-service discovery instead.
+`currentServerPort` is an optional integer from 1 through 65535 and is valid
+only with `useCurrentServer: true`. It selects a port on the fixed
+`127.0.0.1` host; omit it to use the default port 4108. Set
+`useCurrentServer` to `false` or omit it to use registered-service discovery.
 
 ## Server compatibility
 
@@ -127,7 +129,8 @@ before tracking any questions. If the registration is missing, authentication
 fails, or the service is unhealthy or belongs to a different server, activation
 fails instead of answering forms elsewhere.
 
-The explicit current-server option uses only the fixed loopback endpoint, sends
+The explicit current-server option uses only `http://127.0.0.1:<port>` (4108 by
+default), sends
 environment credentials in the Basic authorization header, refuses redirects,
 and enforces the same PID and exact-version check. Use it only when the plugin
 runs in the API server process, not with a separate process or another listener.
