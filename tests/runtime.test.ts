@@ -707,3 +707,143 @@ describe("cleanup", () => {
     }
   });
 });
+
+describe("synthetic question detection", () => {
+  function dummyField(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      key: "q0",
+      title: "x",
+      description: "dummy",
+      type: "string",
+      custom: true,
+      options: [
+        { value: "a", label: "a", description: "b" },
+        { value: "b", label: "b", description: "" },
+      ],
+      ...overrides,
+    };
+  }
+
+  test("a dummy form is answered immediately with the first option", async () => {
+    const harness = createHarness();
+    const field = dummyField();
+    harness.forms.getImpl = async () => pendingDetail([field]);
+    const runtime = startAutoQuestion(harness.deps());
+    try {
+      await runtime.handleEvent(createdEvent({ fields: [field] }));
+      await harness.scheduler.advance(0);
+      expect(harness.forms.replies).toEqual([{ sessionID: "s1", formID: "f1", answer: { q0: "a" } }]);
+      expect(harness.storage.keys()).toEqual([]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  test("a detected multiselect form receives a one-element first-option array", async () => {
+    const harness = createHarness();
+    const field = dummyField({ type: "multiselect", minItems: 1 });
+    harness.forms.getImpl = async () => pendingDetail([field]);
+    const runtime = startAutoQuestion(harness.deps());
+    try {
+      await runtime.handleEvent(createdEvent({ fields: [field] }));
+      await harness.scheduler.advance(0);
+      expect(harness.forms.replies).toEqual([{ sessionID: "s1", formID: "f1", answer: { q0: ["a"] } }]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  test("ordinary questions still wait for the full deadline and use the fallback text", async () => {
+    const harness = createHarness();
+    const field = stringField();
+    harness.forms.getImpl = async () => pendingDetail([field]);
+    const runtime = startAutoQuestion(harness.deps());
+    try {
+      await runtime.handleEvent(createdEvent({ fields: [field] }));
+      await harness.scheduler.advance(AUTO_ANSWER_DELAY_MS - 1);
+      expect(harness.forms.replies).toEqual([]);
+      await harness.scheduler.advance(1);
+      expect(harness.forms.replies).toEqual([{ sessionID: "s1", formID: "f1", answer: { q0: AUTO_ANSWER_TEXT } }]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  test("a form that changed to a substantive question never gets an early fallback answer", async () => {
+    const harness = createHarness();
+    const field = dummyField();
+    harness.forms.getImpl = async () => pendingDetail([stringField()]);
+    const runtime = startAutoQuestion(harness.deps());
+    try {
+      await runtime.handleEvent(createdEvent({ fields: [field] }));
+      await harness.scheduler.advance(AUTO_ANSWER_DELAY_MS);
+      expect(harness.forms.replies).toEqual([]);
+      expect(harness.storage.keys()).toEqual([]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  test("a manual answer that wins the immediate race is never overwritten", async () => {
+    const harness = createHarness();
+    const field = dummyField();
+    harness.forms.getImpl = async () => ({
+      ...pendingDetail([field]),
+      state: { status: "answered", answer: { q0: "b" } },
+    });
+    const runtime = startAutoQuestion(harness.deps());
+    try {
+      await runtime.handleEvent(createdEvent({ fields: [field] }));
+      await harness.scheduler.advance(0);
+      expect(harness.forms.replies).toEqual([]);
+      expect(harness.storage.keys()).toEqual([]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  test("immediate mode survives reload recovery", async () => {
+    const storage = new FakeStorage();
+    const owner = createHarness(storage);
+    const field = dummyField();
+    owner.forms.getImpl = async () => pendingDetail([field]);
+    const first = startAutoQuestion(owner.deps());
+    await first.handleEvent(createdEvent({ fields: [field] }));
+    first.dispose();
+
+    const resumed = createHarness(storage);
+    resumed.forms.getImpl = async () => pendingDetail([field]);
+    const second = startAutoQuestion(resumed.deps());
+    try {
+      await second.recover();
+      await resumed.scheduler.advance(0);
+      expect(resumed.forms.replies).toEqual([{ sessionID: "s1", formID: "f1", answer: { q0: "a" } }]);
+      expect(storage.keys()).toEqual([]);
+    } finally {
+      second.dispose();
+    }
+  });
+
+  test("legacy stored records without a mode keep the deadline fallback", async () => {
+    const storage = new FakeStorage();
+    const seeder = createHarness(storage);
+    const seederRuntime = startAutoQuestion(seeder.deps());
+    await seederRuntime.handleEvent(createdEvent());
+    seederRuntime.dispose();
+    const keys = storage.keys();
+    expect(keys).toHaveLength(1);
+    // Remove the newly added mode field to simulate a record from v1.0.1.
+    await storage.port.remove(keys[0]!);
+    await storage.port.set(keys[0]!, { sessionID: "s1", formID: "f1", deadline: START + AUTO_ANSWER_DELAY_MS });
+
+    const resumed = createHarness(storage);
+    const second = startAutoQuestion(resumed.deps());
+    try {
+      await second.recover();
+      await resumed.scheduler.advance(AUTO_ANSWER_DELAY_MS);
+      expect(resumed.forms.replies).toEqual([{ sessionID: "s1", formID: "f1", answer: { q0: AUTO_ANSWER_TEXT } }]);
+    } finally {
+      second.dispose();
+    }
+  });
+});

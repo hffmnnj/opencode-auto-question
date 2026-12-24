@@ -9,7 +9,7 @@
   "scripts": {
     "test": "bun run build && bun test",
     "typecheck": "tsc --noEmit",
-    "build": "bun build ./src/index.ts ./src/discovery-worker.ts --outdir ./dist --target bun --external '@opencode/*'",
+    "build": "bun build ./src/index.ts ./src/discovery-worker.ts --outdir ./dist --target bun --external '@opencode/*' && bun scripts/stamp.ts",
     "prepack": "bun run build",
     "check": "bun run typecheck && bun run test"
   },

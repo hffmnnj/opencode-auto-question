@@ -1,9 +1,16 @@
 import type { Plugin } from "@opencode/plugin";
+import { detectSyntheticQuestion } from "./detection.ts";
 
 /**
  * Deadline for auto-answering an unanswered Question form: 12 minutes 30 seconds.
  */
 export const AUTO_ANSWER_DELAY_MS = 750_000;
+
+/**
+ * Synthetic placeholder questions are answered on creation with their first
+ * offered option, instead of waiting for the long fallback deadline.
+ */
+export const DETECTED_ANSWER_DELAY_MS = 0;
 
 /**
  * Exact custom answer written to every Question field when its deadline fires.
@@ -61,6 +68,8 @@ interface TrackedField {
   readonly multi: boolean;
 }
 
+export type AnswerMode = "immediate" | "deadline";
+
 interface TrackedEntry {
   readonly sessionID: string;
   readonly formID: string;
@@ -80,6 +89,7 @@ type ParsedEvent =
       readonly created: number;
       readonly location: EventLocation | undefined;
       readonly metadata: unknown;
+      readonly title: unknown;
       readonly fields: unknown;
     }
   | {
@@ -148,6 +158,10 @@ function readQuestionFields(fields: unknown): ReadonlyArray<TrackedField> | unde
   return parsed;
 }
 
+function readTitle(detail: unknown): unknown {
+  return isRecord(detail) ? detail["title"] : undefined;
+}
+
 function readFormDetail(detail: unknown):
   | { readonly metadata: unknown; readonly fields: unknown; readonly status: string }
   | undefined {
@@ -159,15 +173,17 @@ function readFormDetail(detail: unknown):
 }
 
 export function readStored(value: unknown):
-  | { readonly sessionID: string; readonly formID: string; readonly deadline: number }
+  | { readonly sessionID: string; readonly formID: string; readonly deadline: number; readonly mode: AnswerMode }
   | undefined {
   if (!isRecord(value)) return undefined;
   const sessionID = value["sessionID"];
   const formID = value["formID"];
   const deadline = value["deadline"];
+  const mode = value["mode"];
   if (typeof sessionID !== "string" || typeof formID !== "string") return undefined;
   if (typeof deadline !== "number" || !Number.isFinite(deadline)) return undefined;
-  return { sessionID, formID, deadline };
+  if (mode !== undefined && mode !== "immediate" && mode !== "deadline") return undefined;
+  return { sessionID, formID, deadline, mode: mode ?? "deadline" };
 }
 
 function parseEvent(event: unknown): ParsedEvent | undefined {
@@ -192,6 +208,7 @@ function parseEvent(event: unknown): ParsedEvent | undefined {
       created: event["created"],
       location,
       metadata: form["metadata"],
+      title: form["title"],
       fields: form["fields"],
     };
   }
@@ -253,28 +270,28 @@ export function startAutoQuestion(deps: AutoQuestionDeps): AutoQuestionRuntime {
     }
   }
 
-  function arm(key: string, sessionID: string, formID: string, deadline: number): void {
+  function arm(key: string, sessionID: string, formID: string, deadline: number, mode: AnswerMode): void {
     if (disposed || tracked.has(key)) return;
     const delay = Math.max(0, deadline - deps.clock.now());
     const cancel = deps.scheduler.schedule(delay, () => {
-      void fire(key, sessionID, formID).catch(() => undefined);
+      void fire(key, sessionID, formID, mode).catch(() => undefined);
     });
     tracked.set(key, { sessionID, formID, cancel });
   }
 
-  async function track(sessionID: string, formID: string, deadline: number): Promise<void> {
+  async function track(sessionID: string, formID: string, deadline: number, mode: AnswerMode): Promise<void> {
     const key = storageKey(sessionID, formID);
     if (disposed || tracked.has(key)) return;
-    arm(key, sessionID, formID, deadline);
+    arm(key, sessionID, formID, deadline, mode);
     try {
-      const record: Record<string, string | number> = { sessionID, formID, deadline };
+      const record: Record<string, string | number> = { sessionID, formID, deadline, mode };
       await deps.storage.set(key, record);
     } catch {
       // In-memory tracking still answers this session; only reload recovery is lost.
     }
   }
 
-  async function fire(key: string, sessionID: string, formID: string): Promise<void> {
+  async function fire(key: string, sessionID: string, formID: string, mode: AnswerMode): Promise<void> {
     tracked.delete(key);
     if (disposed) return;
     try {
@@ -294,8 +311,21 @@ export function startAutoQuestion(deps: AutoQuestionDeps): AutoQuestionRuntime {
         await forget(key);
         return;
       }
+      let answer: Record<string, string | ReadonlyArray<string>>;
+      if (mode === "immediate") {
+        // Recheck the detection against the current form before submitting; a
+        // changed or non-synthetic form must not receive an early fallback answer.
+        const detected = detectSyntheticQuestion(readTitle(detail), form.fields);
+        if (detected === undefined) {
+          await forget(key);
+          return;
+        }
+        answer = detected.answer;
+      } else {
+        answer = buildAnswer(fields);
+      }
       if (disposed) return;
-      await deps.forms.reply(sessionID, formID, buildAnswer(fields));
+      await deps.forms.reply(sessionID, formID, answer);
       await forget(key);
     } catch {
       if (!disposed) await forget(key);
@@ -323,7 +353,12 @@ export function startAutoQuestion(deps: AutoQuestionDeps): AutoQuestionRuntime {
         if (!(await inScope(parsed.location, parsed.sessionID))) return;
         if (!isQuestionMetadata(parsed.metadata)) return;
         if (readQuestionFields(parsed.fields) === undefined) return;
-        await track(parsed.sessionID, parsed.formID, parsed.created + AUTO_ANSWER_DELAY_MS);
+        const detected = detectSyntheticQuestion(parsed.title, parsed.fields);
+        const mode: AnswerMode = detected === undefined ? "deadline" : "immediate";
+        const deadline = detected === undefined
+          ? parsed.created + AUTO_ANSWER_DELAY_MS
+          : parsed.created + DETECTED_ANSWER_DELAY_MS;
+        await track(parsed.sessionID, parsed.formID, deadline, mode);
         return;
       }
       if (parsed.location !== undefined && !locationMatches(parsed.location)) return;
@@ -349,7 +384,7 @@ export function startAutoQuestion(deps: AutoQuestionDeps): AutoQuestionRuntime {
           }
           const key = storageKey(record.sessionID, record.formID);
           if (key !== entry.key) await forget(entry.key);
-          if (!tracked.has(key)) arm(key, record.sessionID, record.formID, record.deadline);
+          if (!tracked.has(key)) arm(key, record.sessionID, record.formID, record.deadline, record.mode);
         }
         if (page.next === undefined) break;
         after = page.next;
