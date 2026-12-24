@@ -8,6 +8,12 @@ An OpenCode V2 plugin that answers native Question forms left unanswered after
 12 minutes 30 seconds (750,000 ms). Instead of letting an idle agent wait
 indefinitely, it submits one fixed best-discretion reply so work can continue.
 
+It also detects synthetic placeholder questions emitted by subagents (such as
+`dummy`, `test`, `placeholder`, `probe`, `debug`, `noop`, `pick`, or `q?`
+paired with one- or two-character option labels like `a`, `b`, `x`, or `ok`) and
+answers them immediately with the first offered option. Substantive questions
+are unaffected.
+
 It answers only native Question forms. Permission prompts, authentication forms,
 credential requests, and every other form kind are ignored and unaffected.
 
@@ -26,6 +32,19 @@ Every field receives exactly:
 A `string` field receives that text; a `multiselect` field receives a
 one-element array containing it. No offered option is ever selected.
 
+## Synthetic question detection
+
+A Question form is classified as synthetic only when every field has trivial
+one- or two-character option labels (at most 3 fields, 4 options each,
+`minItems <= 1`) **and** either its question text, header, or form title contains
+a placeholder marker (`dummy`, `placeholder`, `probe`, `debug`, `noop`,
+`test`, `pick`, `q?`) or all question text and headers are short (at most two
+words). Detection runs on the `form.created` event and again against the live
+form immediately before replying, so a changed form is left alone. Each field
+receives the `value` of its first option (a one-element array for multiselect).
+The immediate decision persists in plugin storage and can be recovered after a
+reload. Real user-facing questions keep the 12.5-minute fallback below.
+
 A form is eligible only when metadata `kind` is `"question"` with a tool
 reference (`messageID` plus `id`), and every field is a custom `string` or a
 custom `multiselect` with options. Events are filtered to the plugin's location
@@ -38,8 +57,9 @@ Manual reply (`form.replied`), cancellation (`form.cancelled`), and session
 deletion (`session.deleted`) stop the pending timer and remove tracking. A read
 or reply is attempted once; a failure then cleans up tracking without retries.
 
-Pending deadlines survive reloads. Each is persisted as
-`{ sessionID, formID, deadline }` under `auto-question/v1/` in plugin storage,
+Pending deadlines and detection decisions survive reloads. Each is persisted as
+`{ sessionID, formID, deadline, mode }` under `auto-question/v1/` in plugin storage
+(older records without `mode` keep the deadline behavior),
 and recovery re-arms timers through paginated `storage.scan` without resetting
 them. Questions are tracked from installation onward: anything created while the
 plugin was absent was never stored and is not answered retroactively.
@@ -150,8 +170,10 @@ builds the package, which ships both
 `dist/index.js` and `dist/discovery-worker.js`.
 
 `src/index.ts` contains the `Plugin.define` wiring for the runtime ID
-`opencode-auto-question`. `src/runtime.ts` handles location filtering, Question
-detection, deadline scheduling, durable recovery, pending recheck, and disposal;
+`opencode-auto-question`. `src/detection.ts` classifies synthetic placeholder
+questions and selects their first-option answers. `src/runtime.ts` handles
+location filtering, Question detection, immediate and deadline scheduling,
+durable recovery, pending recheck, and disposal;
 it exports `AUTO_ANSWER_DELAY_MS`, `AUTO_ANSWER_TEXT`, and `startAutoQuestion`
 with injected clock/scheduler/storage/event/form/session ports. `src/tools.ts`,
 `src/routes.ts`, and `src/advisory.ts` provide the descendant list/reply tools,

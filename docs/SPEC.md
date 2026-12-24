@@ -8,14 +8,16 @@ Answer unanswered OpenCode V2 Question tool forms after 12.5 minutes (750,000 mi
 ## Scope
 A standalone `opencode-auto-question` plugin for OpenCode 2.0.32, installed in the global V2 configuration. Use native form replies, not synthetic user prompts. Each question field receives the text as a custom answer; multiselect fields receive a one-element array. Start the deadline when the form is created. Remember tracked deadlines across plugin reloads. Only handle forms whose metadata kind is `question` and whose fields match the native Question shape.
 
+Synthetic placeholder questions (placeholder markers or very short trivial text paired with one- or two-character option labels) are detected from the `form.created` event, rechecked against the pending form, and answered immediately with the value of the first offered option. Detection decisions are persisted with their deadline records. All other Question forms keep the 750,000 ms fallback.
+
 ## Not doing
 - No auto-approval of permissions, OAuth, credentials, or arbitrary forms.
-- No model calls, automatic option selection, session creation, or injected prompts.
+- No model calls, session creation, or injected prompts. First-option selection is limited to detected synthetic placeholder questions.
 - No changes to OpenCode binaries or service restarts.
 - No UI or configurable timeout in v1.
 
 ## Acceptance checks
-1. No answer at 749,999 ms; submit the exact text at 750,000 ms.
+1. No answer at 749,999 ms for ordinary questions; submit the exact text at 750,000 ms. Detected synthetic placeholder questions receive the first offered option immediately, with a live pending-form recheck.
 2. Single, multiple, and batched questions receive correctly shaped custom answers.
 3. Manual reply, cancellation, session deletion, and plugin cleanup prevent later answers.
 4. Forms outside the plugin location and non-Question forms are ignored.
